@@ -1,0 +1,62 @@
+import cv
+import pytesseract
+from pdf2image import convert_from_path
+import pandas as pd
+import re
+from pytesseract import Output
+
+# Config
+pdf_path = "file.pdf"
+booth_pattern = re.compile(r'\b[A-Z]{1,2}-\d{1,3}[A-Z]?\b')
+image_pages = convert_from_path(pdf_path, dpi=300)
+
+booth_data = []
+
+for page_num, image in enumerate(image_pages):
+    # Convert PIL image to OpenCV
+    image_cv = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+
+    # OCR with bounding box output
+    ocr_data = pytesseract.image_to_data(image_cv, output_type=Output.DICT)
+
+    n = len(ocr_data['text'])
+    text_blocks = []
+
+    for i in range(n):
+        word = ocr_data['text'][i].strip()
+        if not word or word == '':
+            continue
+        x, y, w, h = ocr_data['left'][i], ocr_data['top'][i], ocr_data['width'][i], ocr_data['height'][i]
+        text_blocks.append({
+            'text': word,
+            'x': x,
+            'y': y,
+            'x_center': x + w // 2,
+            'y_center': y + h // 2,
+            'w': w,
+            'h': h
+        })
+
+    # Split booth numbers vs other text
+    booths = [b for b in text_blocks if booth_pattern.match(b['text'])]
+    others = [b for b in text_blocks if not booth_pattern.match(b['text'])]
+
+    # Find nearest text to each booth
+    for booth in booths:
+        min_dist = float('inf')
+        nearest_text = ""
+        for other in others:
+            dx = booth['x_center'] - other['x_center']
+            dy = booth['y_center'] - other['y_center']
+            dist = (dx**2 + dy**2)**0.5
+            if dist < 100 and dy > 0:  # Prefer text *below* booth
+                if dist < min_dist:
+                    min_dist = dist
+                    nearest_text = other['text']
+        booth_data.append((booth['text'], nearest_text))
+
+# Save to CSV
+df = pd.DataFrame(booth_data, columns=["Booth No", "Company Name"])
+df = df.drop_duplicates().reset_index(drop=True)
+df.to_csv("booth_company_ocr.csv", index=False)
+print("✅ Saved to booth_company_ocr.csv")
